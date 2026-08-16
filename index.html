@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Advanced Web Cache Manager</title>
+<style>
+  :root {
+    --bg: #0b0d13; --panel: #141722; --border: #262a3b;
+    --text: #f0f2f7; --muted: #848c9f; --accent: #4d7cff;
+    --accent-hover: #3b66df; --accent2: #10b981;
+    --danger: #ef4444; --warning: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); padding: 40px 20px; line-height: 1.5;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; }
+  header { margin-bottom: 24px; }
+  h1 { font-size: 26px; margin: 0 0 6px 0; font-weight: 700; }
+  p.sub { color: var(--muted); margin: 0; font-size: 14px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 24px; margin-bottom: 24px;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.2);
+  }
+  .panel-title { font-weight: 600; font-size: 15px; margin-bottom: 14px; display: flex; justify-content: space-between; }
+  .form-group { display: flex; flex-direction: column; gap: 12px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .input-wrapper { flex: 1; min-width: 280px; }
+  input[type=text], select {
+    width: 100%; background: #0b0d13; border: 1px solid var(--border);
+    color: var(--text); padding: 12px 14px; border-radius: 8px; font-size: 14px;
+  }
+  input[type=text]:focus, select:focus { border-color: var(--accent); outline: none; }
+  .options-row { display: flex; gap: 16px; font-size: 13px; color: var(--muted); align-items: center; background: rgba(255,255,255,0.02); padding: 10px 14px; border-radius: 8px; border: 1px dashed var(--border); }
+  button {
+    background: var(--accent); color: #fff; border: none; padding: 12px 20px;
+    border-radius: 8px; font-size: 14px; cursor: pointer; font-weight: 600;
+  }
+  button:hover { background: var(--accent-hover); }
+  button.secondary { background: #262a3b; color: var(--text); }
+  button.danger { background: var(--danger); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .status { font-size: 13px; padding: 10px 12px; border-radius: 6px; margin-top: 14px; display: none; }
+  .table-container { overflow-x: auto; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 11px; }
+  td.url { max-width: 240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family: monospace; }
+  .empty { color: var(--muted); font-size: 13px; padding: 32px 0; text-align: center; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; background: rgba(16, 185, 129, 0.15); color: var(--accent2); }
+  .badge.opaque { background: rgba(245, 158, 11, 0.15); color: var(--warning); }
+  .badge.unknown { background: rgba(132, 140, 159, 0.15); color: var(--muted); }
+  .actions { display: flex; gap: 4px; }
+  .actions button { padding: 6px 10px; font-size: 11px; }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header>
+    <h1>🗂️ Advanced Web Cache Manager</h1>
+    <p class="sub">Fetch assets, bypass CORS via no-cors mode, and render opaque responses using a Service Worker.</p>
+  </header>
+
+  <div class="panel">
+    <div class="panel-title">Fetch Configuration</div>
+    <div class="form-group">
+      <div class="row">
+        <div class="input-wrapper">
+          <input type="text" id="urlInput" placeholder="https://example.com/image.jpg" autocomplete="off">
+        </div>
+        <button id="fetchBtn">Fetch & Cache</button>
+      </div>
+      <div class="options-row">
+        <label><input type="checkbox" id="nocorsCheckbox" checked> Force No-CORS Mode (Opaque Response)</label>
+      </div>
+    </div>
+    <div class="status" id="statusBox"></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">
+      <span>Stored Cache Footprint</span>
+      <div style="display: flex; gap: 8px;">
+        <button class="danger" id="clearBtn" style="padding: 6px 12px; font-size: 12px;">Wipe All Entries</button>
+      </div>
+    </div>
+    <div class="table-container">
+      <table id="cacheTable" style="display:none">
+        <thead>
+          <tr><th>Target URL</th><th>Type Flag</th><th>Time Logged</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <div class="empty" id="emptyMsg">No records verified inside the browser cache environment.</div>
+  </div>
+</div>
+
+<script>
+const CACHE_NAME = 'advanced-cache-v2';
+const metaKey = 'adv_wcm_meta';
+
+// Register Service Worker with a relative path for GitHub Pages compatibility
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js')
+    .then(() => console.log('Service Worker registered.'))
+    .catch(err => console.error('SW Registration failed:', err));
+}
+
+const urlInput = document.getElementById('urlInput');
+const fetchBtn = document.getElementById('fetchBtn');
+const nocorsCheckbox = document.getElementById('nocorsCheckbox');
+const statusBox = document.getElementById('statusBox');
+const cacheTable = document.getElementById('cacheTable');
+const tbody = document.getElementById('tbody');
+const emptyMsg = document.getElementById('emptyMsg');
+
+function getMeta() { return JSON.parse(localStorage.getItem(metaKey) || '{}'); }
+function setMeta(m) { localStorage.setItem(metaKey, JSON.stringify(m)); }
+
+function showStatus(msg, type = 'info') {
+  statusBox.textContent = msg;
+  statusBox.style.display = 'block';
+  statusBox.style.background = type === 'error' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.15)';
+  statusBox.style.color = type === 'error' ? 'var(--danger)' : 'var(--accent2)';
+}
+
+async function fetchAndCache(targetUrl) {
+  if (!targetUrl) return showStatus('Please specify a URL.', 'error');
+  try { new URL(targetUrl); } catch { return showStatus('Invalid URL.', 'error'); }
+
+  fetchBtn.disabled = true;
+  showStatus(`Fetching ${targetUrl}...`, 'info');
+
+  const useNoCors = nocorsCheckbox.checked;
+  const initOpts = { mode: useNoCors ? 'no-cors' : 'cors' };
+
+  try {
+    const resp = await fetch(targetUrl, initOpts);
+    const cache = await caches.open(CACHE_NAME);
+    
+    // Store original URL and response
+    await cache.put(targetUrl, resp.clone());
+
+    const meta = getMeta();
+    meta[targetUrl] = {
+      type: resp.type === 'opaque' ? 'opaque (isolated body)' : 'readable',
+      cachedAt: new Date().toISOString()
+    };
+    setMeta(meta);
+
+    showStatus('🚀 Target stored in CacheStorage.', 'success');
+    urlInput.value = '';
+    renderTable();
+  } catch (err) {
+    showStatus(`Error: ${err.message}`, 'error');
+  } finally {
+    fetchBtn.disabled = false;
+  }
+}
+
+async function renderTable() {
+  const cache = await caches.open(CACHE_NAME);
+  const keys = await cache.keys();
+  const meta = getMeta();
+
+  if (keys.length === 0) {
+    cacheTable.style.display = 'none'; emptyMsg.style.display = 'block'; return;
+  }
+  cacheTable.style.display = 'table'; emptyMsg.style.display = 'none'; tbody.innerHTML = '';
+
+  keys.forEach(req => {
+    const info = meta[req.url] || {};
+    const badgeClass = info.type && info.type.includes('opaque') ? 'badge opaque' : 'badge';
+    
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td class="url" title="${req.url}">${req.url}</td>
+      <td><span class="${badgeClass}">${info.type || 'unknown'}</span></td>
+      <td>${info.cachedAt ? new Date(info.cachedAt).toLocaleString() : '—'}</td>
+      <td class="actions">
+        <button class="secondary" data-open="${req.url}">Launch Viewer</button>
+        <button class="danger" data-del="${req.url}">Drop</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+tbody.addEventListener('click', async e => {
+  const openUrl = e.target.getAttribute('data-open');
+  const delUrl = e.target.getAttribute('data-del');
+  
+  if (openUrl) {
+    // Navigate to our local viewer page, passing the target URL via query string.
+    // Use a relative path so it works perfectly on GitHub Pages sub-directories.
+    window.open(`./viewer.html?url=${encodeURIComponent(openUrl)}`, '_blank');
+  }
+  
+  if (delUrl) {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.delete(delUrl);
+    const meta = getMeta(); delete meta[delUrl]; setMeta(meta);
+    renderTable();
+  }
+});
+
+document.getElementById('clearBtn').addEventListener('click', async () => {
+  if (confirm('Erase all caches?')) {
+    await caches.delete(CACHE_NAME); setMeta({}); renderTable();
+  }
+});
+
+fetchBtn.addEventListener('click', () => fetchAndCache(urlInput.value.trim()));
+if ('caches' in window) renderTable();
+</script>
+</body>
+</html>
